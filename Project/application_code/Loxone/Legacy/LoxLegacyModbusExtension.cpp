@@ -9,8 +9,7 @@
 #if EXTENSION_MODBUS
 #include "global_functions.hpp"
 #include "stm32f1xx_hal.h"
-#include "stream_buffer.h"
-#include "task.h"
+#include <__cross_studio_io.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -178,7 +177,9 @@ void LoxLegacyModbusExtension::config_load(void) {
  *  Transmit buffer via RS485 and wait for reply
  ***/
 bool LoxLegacyModbusExtension::_transmitBuffer(int devIndex, const uint8_t *txBuffer, size_t txBufferCount) {
+#if DEBUG
   debug_print_buffer((void *)txBuffer, txBufferCount, "### TX DATA:");
+#endif
   gModbus_RX_Buffer_count = 0; // reset the RX buffer for our transmission
   this->set_tx_mode(true);
   HAL_StatusTypeDef status = HAL_UART_Transmit(&huart3, (uint8_t *)txBuffer, txBufferCount, 2 * txBufferCount * this->characterTime_us / 1000); // timeout is twice the time it takes to transmit
@@ -187,14 +188,16 @@ bool LoxLegacyModbusExtension::_transmitBuffer(int devIndex, const uint8_t *txBu
     debug_printf("### HAL_UART_Transmit error #%d\n", status);
 #endif
   }
-  vTaskDelay(pdMS_TO_TICKS(1));
+  ctl_timeout_wait(ctl_get_current_time() + 1);
   this->set_tx_mode(false);
   for (uint32_t i = 0; i < this->timeTimeout; i += 100) {
-    vTaskDelay(pdMS_TO_TICKS(100));
+    ctl_timeout_wait(ctl_get_current_time() + 100);
     if (gModbus_RX_Buffer_count)
       break;
   }
+#if DEBUG
   debug_print_buffer((void *)gModbus_RX_Buffer, gModbus_RX_Buffer_count, "### RX DATA:");
+#endif
   if (!gModbus_RX_Buffer_count) {
     debug_printf("tModbusError_NoResponse\n");
     return false;
@@ -217,7 +220,9 @@ bool LoxLegacyModbusExtension::_transmitBuffer(int devIndex, const uint8_t *txBu
     debug_printf("tModbusError_InvalidResponse\n");
     return false;
   }
+#if DEBUG
   debug_print_buffer((void *)gModbus_RX_Buffer, gModbus_RX_Buffer_count, "### CMD:");
+#endif
   int count = gModbus_RX_Buffer_count - 5;
   uint32_t value = *(uint32_t *)&gModbus_RX_Buffer[3];
   const sModbusDeviceConfig *dc = &this->config.devices[devIndex];
@@ -271,7 +276,7 @@ bool LoxLegacyModbusExtension::_transmitBuffer(int devIndex, const uint8_t *txBu
 
 bool LoxLegacyModbusExtension::transmitBuffer(int devIndex, const uint8_t *txBuffer, size_t txBufferCount) {
   bool result = _transmitBuffer(devIndex, txBuffer, txBufferCount);
-  vTaskDelay(pdMS_TO_TICKS(this->timePause)); // a little pause after a transmission
+  ctl_timeout_wait(ctl_get_current_time() + this->timePause); // a little pause after a transmission
   gModbus_RX_Buffer_count = 0;                // reset the RX buffer for our transmission
   return result;
 }
@@ -293,7 +298,7 @@ void LoxLegacyModbusExtension::vModbusTXTask(void *pvParameters) {
           ticks *= 10;
         //if (ticks < 5000)
         //  ticks = 5000; // Loxone throttles the requests to 5s
-        _this->deviceTimeout[devIndex] = HAL_GetTick() + pdMS_TO_TICKS(ticks);
+        _this->deviceTimeout[devIndex] = HAL_GetTick() + ticks; // 1 tick = 1ms
         size_t txBufferCount = 0;
         txBuffer[txBufferCount++] = dc->address; // Modbus address
         txBuffer[txBufferCount++] = dc->functionCode & 0x1F;
@@ -322,10 +327,10 @@ void LoxLegacyModbusExtension::vModbusTXTask(void *pvParameters) {
     }
     // forward a Modbus command coming from the Miniserver
     uint8_t txBufferCount;
-    while (xQueueReceive(&_this->txQueue, &txBufferCount, 10)) {
+    while (ctl_byte_queue_receive(&_this->txQueue, &txBufferCount, CTL_TIMEOUT_DELAY, 10)) {
       for (int i = 0; i < txBufferCount; ++i) {
         uint8_t byte;
-        while (!xQueueReceive(&_this->txQueue, &byte, 1)) {
+        while (!ctl_byte_queue_receive(&_this->txQueue, &byte, CTL_TIMEOUT_DELAY, 1)) {
         }
         txBuffer[i] = byte;
       }
@@ -345,11 +350,13 @@ void LoxLegacyModbusExtension::Startup(void) {
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   static uint8_t sModbusTXBuffer[Modbus_TX_BUFFERSIZE];
-  xQueueCreateStatic(Modbus_TX_BUFFERSIZE, 1, sModbusTXBuffer, &this->txQueue);
+  ctl_byte_queue_init(&this->txQueue, sModbusTXBuffer, Modbus_TX_BUFFERSIZE);
 
-  static StackType_t sModbusTXTaskStack[configMINIMAL_STACK_SIZE];
-  static StaticTask_t sModbusTXTask;
-  xTaskCreateStatic(LoxLegacyModbusExtension::vModbusTXTask, "ModbusTXTask", configMINIMAL_STACK_SIZE, this, 2, sModbusTXTaskStack, &sModbusTXTask);
+#define MODBUSSTACKSIZE 256
+  static unsigned sModbusTXTaskStack[1 + MODBUSSTACKSIZE + 1];
+  static CTL_TASK_t sModbusTXTask;
+  sModbusTXTaskStack[0] = sModbusTXTaskStack[1 + MODBUSSTACKSIZE] = 0xfacefeed; // put marker values at the words before/after the stack
+  ctl_task_run(&sModbusTXTask, 0x02, LoxLegacyModbusExtension::vModbusTXTask, this, "Modbus_TX", MODBUSSTACKSIZE, sModbusTXTaskStack + 1, 0);
 
   this->config.manualTimingFlag = false;
   this->config.baudrate = 9600;
@@ -422,9 +429,9 @@ void LoxLegacyModbusExtension::PacketToExtension(LoxCanMessage &message) {
     txBuffer[txBufferCount++] = crc >> 8;
     // send Modbus command comming from the Miniserver
     uint8_t size = txBufferCount;
-    xQueueSendToBack(&this->txQueue, &size, 0);
+    ctl_byte_queue_post(&this->txQueue, size, CTL_TIMEOUT_NONE, 0);
     for (int i = 0; i < txBufferCount; ++i) {
-      xQueueSendToBack(&this->txQueue, &txBuffer[i], 0);
+      ctl_byte_queue_post(&this->txQueue, txBuffer[i], CTL_TIMEOUT_NONE, 0);
     }
     break;
   }
@@ -442,7 +449,7 @@ void LoxLegacyModbusExtension::FragmentedPacketToExtension(LoxMsgLegacyFragmente
   case FragCmd_config: {
     const sModbusConfig *configFragData = (const sModbusConfig *)fragData;
     if (size <= sizeof(sModbusConfig) and configFragData->version == 1) { // valid config?
-      memcpy(config, fragData, sizeof(config));
+      memcpy(&config, fragData, sizeof(config));
       config_load();
     }
     break;
