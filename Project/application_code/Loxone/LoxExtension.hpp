@@ -26,7 +26,7 @@ public:
   const uint32_t serial;                        // 24 bit serial number of the device.
   const uint16_t /*eDeviceType_t*/ device_type; // what kind of extension is this device
   const uint8_t hardware_version;               // some extensions have more than one hardware revision, but typically this is 0.
-  const uint32_t version;                       // version number of the software in the extension. Automatically updated by the Miniserver.
+  uint32_t version;                             // version number of the software in the extension. Automatically updated by the Miniserver.
 protected:
   LoxCANBaseDriver &driver;
   eDeviceState state;

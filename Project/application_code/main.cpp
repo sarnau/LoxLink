@@ -33,6 +33,7 @@ int main(void) {
 #endif
   static LoxBusDIExtension gDIExtension(gLoxCANDriver, serial_base, gResetReason);
   static LoxLegacyRelayExtension gRelayExtension(gLoxCANDriver, serial_base);
+  // The DMX extension uses the same RS485 port as the Modbus extension, only enable one of them
   //static LoxLegacyDMXExtension gDMXExtension(gLoxCANDriver, serial_base);
   //static LoxBusTreeExtension gTreeExtension(gLoxCANDriver, serial_base, gResetReason);
   //  static LoxBusTreeRoomComfortSensor gTreeRoomComfortSensor(gTreeExtension.Driver(eTreeBranch_rightBranch), 0xb0112233, gResetReason);
