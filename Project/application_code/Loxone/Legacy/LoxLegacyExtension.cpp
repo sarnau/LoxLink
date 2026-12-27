@@ -16,11 +16,14 @@ extern "C" {
   #include "CryptoCanAlgo.h"
 }
 
+// The extension stays silent this long during a simulated reboot
+#define SIMULATED_REBOOT_MS 1000
+
 /***
  *  Constructor
  ***/
 LoxLegacyExtension::LoxLegacyExtension(LoxCANBaseDriver &driver, uint32_t serial, eDeviceType_t device_type, uint8_t hardware_version, uint32_t version, void *fragPtr, uint16_t fragMaxSize)
-  : LoxExtension(driver, serial, device_type, hardware_version, version), aliveCountdown(0), isMuted(false), forceStartMessage(true), firmwareUpdateActive(false), fragPtr(fragPtr), fragMaxSize(fragMaxSize) {
+  : LoxExtension(driver, serial, device_type, hardware_version, version), aliveCountdown(0), rebootCountdown(0), isMuted(false), forceStartMessage(true), firmwareUpdateActive(false), fragPtr(fragPtr), fragMaxSize(fragMaxSize) {
   if(this->fragPtr == NULL || this->fragMaxSize < sizeof(this->fragMinimalPackage))
     this->fragPtr = this->fragMinimalPackage;
   if(this->fragMaxSize < sizeof(this->fragMinimalPackage))
@@ -124,6 +127,12 @@ void LoxLegacyExtension::sendCommandWithVersion(LoxMsgLegacyCommand_t command) {
  *  10ms Timer to be called 100x per second
  ***/
 void LoxLegacyExtension::Timer10ms(void) {
+  if (this->rebootCountdown > 0) { // silent during a simulated reboot, then start again with the new version
+    this->rebootCountdown -= 10;
+    if (this->rebootCountdown > 0)
+      return;
+    this->forceStartMessage = true;
+  }
   bool resetAliveCountdown = false;
   if (this->forceStartMessage) { // a start request needed? This happens directly after boot or if requested by the Miniserver
     this->forceStartMessage = false;
@@ -182,8 +191,15 @@ void LoxLegacyExtension::PacketMulticastExtension(LoxCanMessage &message) {
     }
     break;
   case reboot_all:
+    // The update data is never written to FLASH, so a real reset would only clear all outputs and
+    // restart the other extensions on this board. Simulate the reboot instead: take over the version
+    // requested by the Miniserver and report it with a new start request. The outputs keep their state.
+    // The version is not stored, a power cycle returns to the version set in the constructor.
     if (message.value16 == 0xDEAD or message.value32 != this->version) {
-      NVIC_SystemReset(); // reboot (with new firmware...)
+      if (message.value32 != 0)
+        this->version = message.value32;
+      SetState(eDeviceState_offline);
+      this->rebootCountdown = SIMULATED_REBOOT_MS;
     }
     this->firmwareUpdateActive = false;
     this->isMuted = false;
@@ -198,7 +214,7 @@ void LoxLegacyExtension::PacketMulticastExtension(LoxCanMessage &message) {
     break;
   case software_update_page_crc:
     if (this->firmwareUpdateActive) {
-      if (message.value16 <= sizeof(firmwareUpdateCRCs) / sizeof(firmwareUpdateCRCs[0]))
+      if (message.value16 < sizeof(firmwareUpdateCRCs) / sizeof(firmwareUpdateCRCs[0]))
         this->firmwareUpdateCRCs[message.value16] = message.value32;
     }
     break;

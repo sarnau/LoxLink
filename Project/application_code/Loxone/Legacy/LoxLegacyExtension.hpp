@@ -54,6 +54,7 @@ protected:
   bool isMuted;
   bool forceStartMessage;
   int32_t aliveCountdown;
+  int32_t rebootCountdown; // >0: simulated reboot after a firmware update is running, in ms
 
   // firmware update
   bool firmwareUpdateActive;

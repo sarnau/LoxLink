@@ -16,6 +16,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Version reported to the Miniserver (16.3.3.17). If it is lower than the version the Miniserver
+// requires, the Miniserver sends a firmware update.
+#define DMX_FIRMWARE_VERSION 16030317
+
 #define DMX_BAUDRATE 250000
 // A 0x00 byte at this rate holds the line low for 9 bits (99us break, DMX needs >= 88us),
 // followed by 2 stop bits (22us mark-after-break, DMX needs >= 8us).
@@ -34,7 +38,7 @@ typedef struct __attribute__((__packed__)) {
 } DMX_Composite;
 
 LoxLegacyDMXExtension::LoxLegacyDMXExtension(LoxCANBaseDriver &driver, uint32_t serial)
-  : LoxLegacyExtension(driver, (serial & 0xFFFFFF) | (eDeviceType_t_DMXExtension << 24), eDeviceType_t_DMXExtension, 0, 10031107, fragData, sizeof(fragData)) {
+  : LoxLegacyExtension(driver, (serial & 0xFFFFFF) | (eDeviceType_t_DMXExtension << 24), eDeviceType_t_DMXExtension, 0, DMX_FIRMWARE_VERSION, fragData, sizeof(fragData)) {
 }
 
 void LoxLegacyDMXExtension::set_channel(int channel, uint8_t value, bool gamma, uint16_t stepPer10ms) {
